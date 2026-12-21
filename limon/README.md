@@ -45,14 +45,13 @@ CALL export_logs(a_max_chunks => 10);
 {destination}/
 ├── _process/
 │   └── pg.parquet
-└── year=YYYY/
-    └── month=MM/
-        └── service_name={service}/
-            └── part-{uuidv7}.parquet
+└── service={service}/
+    └── month=YYYY-MM/
+        └── part-{YYYYMMDDTHHMMSSZ}-{uuidv7}.parquet
 ```
 
-- **Data files**: Contains all `logs` columns except `id` and `resource_id`, with `resources.attributes` joined as `resource_attributes` (rows are ordered by `(ts, id)` within each file). A `NULL` `service_name` maps to `__HIVE_DEFAULT_PARTITION__`; names containing path-unsafe characters are sanitized automatically.
-- **`_process/pg.parquet`**: A single overwritten status file recording `executed_at`, `database_name`, `exported_chunks`, `exported_rows`, and `pruned_resources`. Its leading underscore keeps it out of Hive partition scans (`year=*/month=*/service_name=*/*.parquet`).
+- **Data files**: Contains all `logs` columns except `id` and `resource_id`, with `resources.attributes` joined as `resource_attributes` (rows are ordered by `(ts, id)` within each file). The Hive partition key is named `service` (rather than `service_name`) to avoid colliding with the raw `service_name` column inside Parquet files when values are `NULL` (mapped to `__HIVE_DEFAULT_PARTITION__`) or sanitized for path safety. `{YYYYMMDDTHHMMSSZ}` is the chunk's UTC start timestamp (`range_start`).
+- **`_process/pg.parquet`**: A single overwritten status file recording `executed_at`, `database_name`, `exported_chunks`, `exported_rows`, and `pruned_resources`. Its leading underscore keeps it out of Hive partition scans (`service=*/month=*/*.parquet`).
 
 ### Configuration (`export_config`)
 
