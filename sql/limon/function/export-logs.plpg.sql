@@ -109,11 +109,11 @@ BEGIN
   end if;
 
   v_file_uri := format(
-    '%s/year=%s/month=%s/service_name=%s/part-%s.parquet',
+    '%s/service=%s/month=%s/part-%s-%s.parquet',
     v_base_uri,
-    to_char(v_month_start AT TIME ZONE 'UTC', 'YYYY'),
-    to_char(v_month_start AT TIME ZONE 'UTC', 'MM'),
     v_service_part,
+    to_char(v_month_start AT TIME ZONE 'UTC', 'YYYY-MM'),
+    to_char(v_range_start AT TIME ZONE 'UTC', 'YYYYMMDD"T"HH24MISS"Z"'),
     uuidv7()
   );
 
@@ -230,7 +230,7 @@ BEGIN
     v_base_uri := rtrim(btrim(v_destination), '/');
   end if;
 
-  -- Underscore-prefixed path is ignored by Hive partition scans (year=*/month=*/service_name=*)
+  -- Underscore-prefixed path is ignored by Hive partition scans (service=*/month=*)
   -- and verifies destination writeability even when 0 chunks were exported.
   v_status_uri := format('%s/_process/pg.parquet', v_base_uri);
 

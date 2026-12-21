@@ -80,9 +80,9 @@ SELECT results_eq(
 );
 
 SELECT ok(
-	(SELECT file_uri ~ '^/tmp/citrus_limon_pgtap_export/year=2026/month=12/service_name=spike-svc/part-[0-9a-f-]+\.parquet$'
+	(SELECT file_uri ~ '^/tmp/citrus_limon_pgtap_export/service=spike-svc/month=2026-12/part-20261220T100000Z-[0-9a-f-]+\.parquet$'
 	 FROM test_chunk_1),
-	'Parquet URI follows Hive year/month/service_name layout with unique uuidv7 filename'
+	'Parquet URI follows Hive service/month layout with UTC start timestamp and unique uuidv7 filename'
 );
 
 -- Verify Parquet schema drops id and resource_id, includes resource_attributes
@@ -158,9 +158,9 @@ SELECT results_eq(
 );
 
 SELECT ok(
-	(SELECT file_uri ~ '^/tmp/citrus_limon_pgtap_export/year=2026/month=11/service_name=old-svc/part-[0-9a-f-]+\.parquet$'
+	(SELECT file_uri ~ '^/tmp/citrus_limon_pgtap_export/service=old-svc/month=2026-11/part-20261128T000000Z-[0-9a-f-]+\.parquet$'
 	 FROM test_chunk_2),
-	'November log lands in year=2026/month=11'
+	'November log lands in service=old-svc/month=2026-11'
 );
 
 CREATE TEMP TABLE test_chunk_3 AS
@@ -173,9 +173,9 @@ SELECT results_eq(
 );
 
 SELECT ok(
-	(SELECT file_uri ~ '^/tmp/citrus_limon_pgtap_export/year=2026/month=12/service_name=old-svc/part-[0-9a-f-]+\.parquet$'
+	(SELECT file_uri ~ '^/tmp/citrus_limon_pgtap_export/service=old-svc/month=2026-12/part-20261202T000000Z-[0-9a-f-]+\.parquet$'
 	 FROM test_chunk_3),
-	'December log lands in year=2026/month=12'
+	'December log lands in service=old-svc/month=2026-12'
 );
 
 -- 5. NULL and unsafe service_name sanitization
@@ -198,13 +198,13 @@ SELECT is(
 );
 
 SELECT ok(
-	(SELECT file_uri ~ '^/tmp/citrus_limon_pgtap_export/year=2026/month=10/service_name=__HIVE_DEFAULT_PARTITION__/part-[0-9a-f-]+\.parquet$'
+	(SELECT file_uri ~ '^/tmp/citrus_limon_pgtap_export/service=__HIVE_DEFAULT_PARTITION__/month=2026-10/part-20261001T000000Z-[0-9a-f-]+\.parquet$'
 	 FROM export_logs_chunk('2026-12-21 00:00:00+00')),
 	'NULL service_name maps to __HIVE_DEFAULT_PARTITION__'
 );
 
 SELECT ok(
-	(SELECT file_uri ~ '^/tmp/citrus_limon_pgtap_export/year=2026/month=10/service_name=\.\._evil_svc_name-[0-9a-f]{8}/part-[0-9a-f-]+\.parquet$'
+	(SELECT file_uri ~ '^/tmp/citrus_limon_pgtap_export/service=\.\._evil_svc_name-[0-9a-f]{8}/month=2026-10/part-20261002T000000Z-[0-9a-f-]+\.parquet$'
 	 FROM export_logs_chunk('2026-12-21 00:00:00+00')),
 	'unsafe service_name is sanitized without path traversal'
 );
