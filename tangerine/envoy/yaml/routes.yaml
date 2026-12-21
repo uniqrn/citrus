@@ -1,0 +1,73 @@
+resources:
+- name: analytics_route
+  "@type": type.googleapis.com/envoy.config.route.v3.RouteConfiguration
+  virtual_hosts:
+  - name: observed_host
+    domains:
+    - "example.com"
+    routes:
+    - match:
+        path: "/_beacon"
+        headers:
+          - name: ":method"
+            string_match:
+              exact: "POST"
+          - name: "sec-fetch-site"
+            string_match:
+              exact: "same-origin"
+          - name: ":path"
+            string_match:
+              prefix: "/_beacon?p="
+        query_parameters:
+          - name: "p"
+            string_match:
+              safe_regex:
+                regex: "^.+$"
+          - name: "g"
+            string_match:
+              safe_regex:
+                regex: "^[1-9][0-9]{0,4}$"
+      direct_response:
+        status: 204
+      response_headers_to_add:
+      - header:
+          key: "cache-control"
+          value: "no-store"
+      typed_per_filter_config:
+        envoy.filters.http.local_ratelimit:
+          "@type": type.googleapis.com/envoy.extensions.filters.http.local_ratelimit.v3.LocalRateLimit
+          stat_prefix: beacon_rate_limit
+          token_bucket:
+            max_tokens: 100
+            tokens_per_fill: 20
+            fill_interval: 1s
+          filter_enabled:
+            runtime_key: beacon_local_rate_limit_enabled
+            default_value:
+              numerator: 100
+              denominator: HUNDRED
+          filter_enforced:
+            runtime_key: beacon_local_rate_limit_enforced
+            default_value:
+              numerator: 100
+              denominator: HUNDRED
+        envoy.filters.http.filter_chain:
+          "@type": type.googleapis.com/envoy.extensions.filters.http.filter_chain.v3.FilterChainConfigPerRoute
+          filter_chain:
+            filters:
+            - name: envoy.filters.http.body_size_limit
+              typed_config:
+                "@type": type.googleapis.com/envoy.extensions.filters.http.body_size_limit.v3.BodySizeLimit
+                max_request_bytes: 1
+        envoy.filters.http.buffer:
+          "@type": type.googleapis.com/envoy.extensions.filters.http.buffer.v3.BufferPerRoute
+          buffer:
+            max_request_bytes: 1
+    - match:
+        path: "/_beacon"
+      direct_response:
+        status: 403
+      response_headers_to_add:
+      - header:
+          key: "cache-control"
+          value: "no-store"

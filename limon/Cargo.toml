@@ -1,0 +1,23 @@
+[package]
+name = "citrus-limon"
+version = "0.3.0"
+edition.workspace = true
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[dependencies]
+base64 = "0.23"
+log = "0.4"
+opentelemetry-proto = { version = "0.33", default-features = false, features = ["gen-tonic", "logs"] }
+pg-pool = { git = "https://github.com/chumaltd/server-util.git", rev = "fee37688a945662045a1c9da3e6d7b48a1c280bb" }
+postgres-types = { version = "0.2", features = ["derive", "with-serde_json-1"] }
+serde_json = "1"
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread"] }
+tonic = { version = "0.14", features = ["gzip"] }
+tonic-srv = { git = "https://github.com/chumaltd/server-util.git", rev = "fee37688a945662045a1c9da3e6d7b48a1c280bb" }
+triggered = "0.1.2"
+server-conf = { git = "https://github.com/chumaltd/server-util.git", rev = "fee37688a945662045a1c9da3e6d7b48a1c280bb" }
+
+[dev-dependencies]
+tonic-srv = { git = "https://github.com/chumaltd/server-util.git", rev = "fee37688a945662045a1c9da3e6d7b48a1c280bb", features = ["test-support"] }

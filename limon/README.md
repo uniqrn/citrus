@@ -1,0 +1,103 @@
+# citrus-limon
+
+An OTLP gRPC log store that writes logs to PostgreSQL (`logs` / `resources`) and archives them as Hive-partitioned Parquet files via `pg_parquet`.
+
+## Exporting to Parquet (`export_logs`)
+
+Exporting log data and deleting the corresponding rows from PostgreSQL is driven by the `CALL export_logs()` SQL procedure, intended to be invoked periodically by an external scheduler such as a Kubernetes CronJob running `psql`.
+
+### Prerequisites
+
+- The `pg_parquet` extension must be enabled in the target database:
+  ```sql
+  CREATE EXTENSION IF NOT EXISTS pg_parquet;
+  ```
+- The executing role must have write permissions for the target destination:
+  - Local filesystem path: superuser or `pg_write_server_files`
+  - Object store URI (`s3://`, `gs://`, etc.): `parquet_object_store_write` along with the required `pg_parquet` profile/credentials
+
+### Basic Usage
+
+Run `CALL export_logs()` from a CronJob or script. Pass `-v ON_ERROR_STOP=1` so permission, path, or storage failures exit non-zero and surface immediately.
+
+```bash
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -c "CALL export_logs();"
+```
+
+To cap the number of chunks processed in a single run, pass `a_max_chunks`:
+
+```sql
+CALL export_logs(a_max_chunks => 10);
+```
+
+#### How It Works
+
+1. Acquires a session-level advisory lock (`pg_try_advisory_lock`) and exits cleanly if another export is already running.
+2. Exports and deletes one chunk at a time (a single `service_name`, a single UTC year/month, at most `max_rows` rows) in a single atomic statement, committing after **each chunk**:
+   - **Priority 1 (highest)**: If any `service_name` has `>= max_rows` rows in `logs`, immediately exports up to `max_rows` rows from its oldest UTC month even before `retention_interval` elapses, preventing spikes from permanently inflating reusable heap pages.
+   - **Priority 2**: Exports rows older than `now() - retention_interval`, bounded by `chunk_interval`, UTC month boundaries, `cutoff`, and `max_rows`.
+3. After the chunk loop finishes, deletes expired unreferenced rows from `resources` (`prune_resources`), writes execution status to `{destination}/_process/pg.parquet`, and commits.
+   - `_process/pg.parquet` is written even when 0 chunks are exported (e.g., during initial operation before `retention_interval` elapses), ensuring misconfigured paths, permissions, or credentials fail on the very first scheduled run.
+
+### Output Layout
+
+```text
+{destination}/
+├── _process/
+│   └── pg.parquet
+└── year=YYYY/
+    └── month=MM/
+        └── service_name={service}/
+            └── part-{uuidv7}.parquet
+```
+
+- **Data files**: Contains all `logs` columns except `id` and `resource_id`, with `resources.attributes` joined as `resource_attributes` (rows are ordered by `(ts, id)` within each file). A `NULL` `service_name` maps to `__HIVE_DEFAULT_PARTITION__`; names containing path-unsafe characters are sanitized automatically.
+- **`_process/pg.parquet`**: A single overwritten status file recording `executed_at`, `database_name`, `exported_chunks`, `exported_rows`, and `pruned_resources`. Its leading underscore keeps it out of Hive partition scans (`year=*/month=*/service_name=*/*.parquet`).
+
+### Configuration (`export_config`)
+
+`export_config` is a per-database singleton table (use separate databases when different retention policies are needed). If no row is inserted, the defaults below apply automatically.
+
+| Column | Default | Description |
+|---|---|---|
+| `enabled` | `true` | Set to `false` to pause `export_logs()` |
+| `destination` | `NULL` | Root output path or URI (`s3://...`, etc.). When `NULL`, resolves to `$PGDATA/parquet/{current_database()}` |
+| `retention_interval` | `7 days` | How long logs are retained in PostgreSQL |
+| `chunk_interval` | `7 days` | Time window per chunk (clamped to UTC month boundaries and `cutoff`) |
+| `max_rows` | `200000` | Per-`service_name` spillover threshold and chunk cap (~100 MB of PostgreSQL heap) |
+| `compression` | `'zstd'` | Parquet compression codec (`uncompressed`, `snappy`, `gzip`, `brotli`, `lz4`, `zstd`) |
+
+Examples for updating settings or pausing exports:
+
+```sql
+INSERT INTO export_config (destination, retention_interval, chunk_interval, max_rows)
+VALUES ('s3://my-bucket/limon', interval '7 days', interval '1 day', 200000)
+ON CONFLICT (id) DO UPDATE
+SET destination = excluded.destination,
+    retention_interval = excluded.retention_interval,
+    chunk_interval = excluded.chunk_interval,
+    max_rows = excluded.max_rows;
+
+-- Pause exports
+INSERT INTO export_config (enabled) VALUES (false)
+ON CONFLICT (id) DO UPDATE SET enabled = false;
+```
+
+### Optional Maintenance (`VACUUM` / `REINDEX`)
+
+PostgreSQL does not allow `VACUUM` or `REINDEX CONCURRENTLY` to run inside a procedure. Relying on `autovacuum` is usually sufficient, but you can optionally run `VACUUM` from the CronJob after `CALL export_logs()` to reclaim dead tuples immediately:
+
+```bash
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 <<'SQL'
+CALL export_logs();
+-- Optional: reclaim dead tuples immediately instead of waiting for autovacuum
+VACUUM (ANALYZE) public.logs;
+VACUUM (ANALYZE) public.resources;
+SQL
+```
+
+Optionally, rebuild the BRIN index periodically (e.g. monthly) to restore physical ordering correlation after heavy deletes:
+
+```sql
+REINDEX INDEX CONCURRENTLY public.index_logs_on_ts;
+```

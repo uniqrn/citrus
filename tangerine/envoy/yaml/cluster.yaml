@@ -1,0 +1,18 @@
+clusters:
+- name: otel_collector_grpc
+  type: STRICT_DNS
+  connect_timeout: 1s
+  typed_extension_protocol_options:
+    envoy.extensions.upstreams.http.v3.HttpProtocolOptions:
+      "@type": type.googleapis.com/envoy.extensions.upstreams.http.v3.HttpProtocolOptions
+      explicit_http_config:
+        http2_protocol_options: {}
+  load_assignment:
+    cluster_name: otel_collector_grpc
+    endpoints:
+    - lb_endpoints:
+        - endpoint:
+            address:
+              socket_address:
+                address: otel-collector.observability.svc.cluster.local
+                port_value: 4317
