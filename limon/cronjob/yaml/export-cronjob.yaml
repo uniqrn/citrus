@@ -1,0 +1,51 @@
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: limon-export-logs
+  namespace: observability
+spec:
+  schedule: 0 * * * *
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 120
+  suspend: false
+  successfulJobsHistoryLimit: 2
+  failedJobsHistoryLimit: 1
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: 1800
+      ttlSecondsAfterFinished: 600
+      template:
+        spec:
+          restartPolicy: Never
+          containers:
+            - envFrom:
+                - secretRef:
+                    name: limon-db
+              name: export-logs
+              image: postgres:19
+              imagePullPolicy: IfNotPresent
+              command:
+                - psql
+              args:
+                - -X
+                - -w
+                - -v
+                - ON_ERROR_STOP=1
+                - -c
+                - CALL public.export_logs(a_max_chunks => 10);
+              resources:
+                requests:
+                  cpu: 50m
+                  memory: 64Mi
+                limits:
+                  memory: 128Mi
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                runAsNonRoot: true
+                runAsUser: 999
+                runAsGroup: 999
+                capabilities:
+                  drop:
+                    - ALL

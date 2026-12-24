@@ -39,6 +39,38 @@ CALL export_logs(a_max_chunks => 10);
 3. After the chunk loop finishes, deletes expired unreferenced rows from `resources` (`prune_resources`), writes execution status to `{destination}/_process/pg.parquet`, and commits.
    - `_process/pg.parquet` is written even when 0 chunks are exported (e.g., during initial operation before `retention_interval` elapses), ensuring misconfigured paths, permissions, or credentials fail on the very first scheduled run.
 
+### Kubernetes CronJob Sample
+
+A **sample** manifest is bundled at [`cronjob/yaml/export-cronjob.yaml`](cronjob/yaml/export-cronjob.yaml). It is a starting point to adapt to your environment (namespace, schedule, Secret, image, resources, etc.), not something to apply as-is. It is rendered from the reusable CUE definition `#ExportLogsCronJob` in [`cronjob/export_cronjob.cue`](cronjob/export_cronjob.cue) (module `unicorn.limited/citrus/limon/cronjob`, package `limon`). The default command is:
+
+```bash
+psql -X -w -v ON_ERROR_STOP=1 -c "CALL public.export_logs(a_max_chunks => 10);"
+```
+
+Connection settings are taken from libpq environment variables in the Secret referenced by `#secret_name` (default `limon-db`): `PGHOST`, `PGPORT`, `PGDATABASE`, `PGUSER`, `PGPASSWORD`, and optionally `PGSSLMODE`. Because `-w` disables password prompts, the job fails fast if credentials are missing.
+
+Re-render the sample:
+
+```bash
+cd cronjob && cue export -e '#ExportLogsCronJob' --out yaml > yaml/export-cronjob.yaml
+```
+
+Reuse from another CUE module by overriding the `#`-parameters; extra Kubernetes fields can be unified directly:
+
+```cue
+import limon "unicorn.limited/citrus/limon/cronjob:limon"
+
+export_logs: limon.#ExportLogsCronJob & {
+	#namespace:   "logging"
+	#schedule:    "15 * * * *"
+	#max_chunks:  25
+	#secret_name: "my-db"
+	spec: jobTemplate: spec: template: spec: serviceAccountName: "limon-export"
+}
+```
+
+Other parameters include `#time_zone`, `#image`, `#sql`, `#command` / `#args`, `#env`, `#env_from`, `#resources`, and `#active_deadline_seconds`.
+
 ### Output Layout
 
 ```text
