@@ -10,7 +10,7 @@ CREATE OR REPLACE FUNCTION write_logs(
 	SELECT write_logs(a_logs, a_service_name, a_resource, NULL::text[], NULL::jsonb[], NULL::integer[]);
 $$ LANGUAGE sql;
 
-SELECT plan(32);
+SELECT plan(39);
 
 -- 1. Singleton constraint and defaults on export_config
 INSERT INTO export_config DEFAULT VALUES;
@@ -222,9 +222,10 @@ SELECT results_eq(
 	'active spike-svc resource is preserved'
 );
 
--- 7. Priority 2 waits for full chunk_interval (or UTC month end) and coalesces within a month
+-- 7. Priority 2 aligns chunks to fixed UTC calendar buckets (no drift, no cross-bucket coalescing)
 DELETE FROM logs WHERE service_name = 'spike-svc';
 
+-- 7a. Sub-day chunk_interval (5 hours) aligns to UTC 00:00 each day and clamps at UTC midnight
 UPDATE export_config
 SET retention_interval = interval '2 days',
     chunk_interval = interval '5 hours',
@@ -233,62 +234,133 @@ SET retention_interval = interval '2 days',
 SELECT is(
 	write_logs(
 		ARRAY[
-			ROW('2026-12-22 16:00:00+00', 9, null, null, null, 'batch 1', null, null, null)::log_record,
-			ROW('2026-12-22 19:00:00+00', 9, null, null, null, 'batch 2', null, null, null)::log_record
+			ROW('2026-12-22 16:00:00+00', 9, null, null, null, 'subday 1', null, null, null)::log_record,
+			ROW('2026-12-22 19:00:00+00', 9, null, null, null, 'subday 2', null, null, null)::log_record,
+			ROW('2026-12-22 21:00:00+00', 9, null, null, null, 'subday 3', null, null, null)::log_record
 		],
 		'batch-svc', null
 	),
-	2::bigint,
-	'inserted 2 rows spanning 3 hours for batch-svc'
+	3::bigint,
+	'inserted 3 rows across [15:00,20:00) and [20:00,24:00) buckets for batch-svc'
 );
 
--- 1 hour past retention_interval (cutoff = 2026-12-22 17:00): still within 5-hour chunk_interval
+-- cutoff = 2026-12-22 19:00 < bucket_end (20:00): waits
 SELECT is_empty(
-	$$ SELECT * FROM export_logs_chunk('2026-12-24 17:00:00+00') $$,
-	'Priority 2 waits until a full chunk_interval has elapsed past retention_interval'
+	$$ SELECT * FROM export_logs_chunk('2026-12-24 19:00:00+00') $$,
+	'sub-day bucket [15:00,20:00) waits until 20:00Z ages past retention_interval'
 );
 
--- 5 hours past retention_interval (cutoff = 2026-12-22 21:00): exports both rows together
+-- cutoff = 2026-12-22 20:08 >= bucket_end (20:00): exports [15:00,20:00) with exact 20:00Z boundary
 SELECT results_eq(
-	$$ SELECT service_name, exported_rows FROM export_logs_chunk('2026-12-24 21:00:00+00') $$,
-	$$ VALUES ('batch-svc'::text, 2::bigint) $$,
-	'Priority 2 exports accumulated rows once chunk_interval has elapsed past retention_interval'
+	$$ SELECT service_name, exported_rows, range_end FROM export_logs_chunk('2026-12-24 20:08:00+00') $$,
+	$$ VALUES ('batch-svc'::text, 2::bigint, '2026-12-22 20:00:00+00'::timestamptz) $$,
+	'sub-day bucket cuts at exact 20:00Z boundary rather than drifting to cutoff (20:08Z)'
 );
 
--- Multiple chunk_intervals within the same UTC month coalesce into a single chunk when under max_rows
+-- cutoff = 2026-12-22 23:00 < bucket_end (24:00): waits
+SELECT is_empty(
+	$$ SELECT * FROM export_logs_chunk('2026-12-24 23:00:00+00') $$,
+	'final sub-day bucket [20:00,24:00) waits until UTC midnight ages past retention_interval'
+);
+
+-- cutoff = 2026-12-23 00:08 >= bucket_end (24:00): clamped at UTC midnight (not 01:00Z)
+SELECT results_eq(
+	$$ SELECT service_name, exported_rows, range_end FROM export_logs_chunk('2026-12-25 00:08:00+00') $$,
+	$$ VALUES ('batch-svc'::text, 1::bigint, '2026-12-23 00:00:00+00'::timestamptz) $$,
+	'sub-day bucket clamps at UTC midnight instead of crossing into the next day'
+);
+
+-- 7b. Multi-day chunk_interval (3 days) aligns to UTC month start (1,4,7,...,22,25,28,31)
+--     and exports one bucket per chunk without coalescing across buckets
+UPDATE export_config
+SET retention_interval = interval '2 days',
+    chunk_interval = interval '3 days',
+    max_rows = 10;
+
 SELECT is(
 	write_logs(
 		ARRAY[
-			ROW('2026-12-01 00:00:00+00', 9, null, null, null, 'coalesce 1', null, null, null)::log_record,
-			ROW('2026-12-01 12:00:00+00', 9, null, null, null, 'coalesce 2', null, null, null)::log_record
+			ROW('2026-12-23 03:08:19+00', 9, null, null, null, 'day bucket 1', null, null, null)::log_record,
+			ROW('2026-12-25 00:05:00+00', 9, null, null, null, 'day bucket 2', null, null, null)::log_record,
+			ROW('2026-12-31 12:00:00+00', 9, null, null, null, 'day bucket 3', null, null, null)::log_record
 		],
-		'coalesce-svc', null
+		'days-svc', null
 	),
-	2::bigint,
-	'inserted 2 old rows 12 hours apart (> 5h chunk_interval) in the same month'
+	3::bigint,
+	'inserted 3 rows across [22,25), [25,28), and [31,01) buckets for days-svc'
 );
 
 SELECT results_eq(
-	$$ SELECT service_name, exported_rows FROM export_logs_chunk('2026-12-24 21:00:00+00') $$,
-	$$ VALUES ('coalesce-svc'::text, 2::bigint) $$,
-	'Priority 2 coalesces eligible rows in the same UTC month instead of splitting by chunk_interval'
+	$$ SELECT service_name, exported_rows, range_end FROM export_logs_chunk('2027-01-03 00:08:00+00') $$,
+	$$ VALUES ('days-svc'::text, 1::bigint, '2026-12-25 00:00:00+00'::timestamptz) $$,
+	'first 3-day bucket ends at exact 2026-12-25 00:00Z without coalescing subsequent buckets'
 );
 
--- Partial window at UTC month end flushes once the month boundary ages past retention_interval
+SELECT results_eq(
+	$$ SELECT service_name, exported_rows, range_end FROM export_logs_chunk('2027-01-03 00:08:00+00') $$,
+	$$ VALUES ('days-svc'::text, 1::bigint, '2026-12-28 00:00:00+00'::timestamptz) $$,
+	'second 3-day bucket covers [2026-12-25, 2026-12-28) at UTC 00:00 boundaries'
+);
+
+SELECT results_eq(
+	$$ SELECT service_name, exported_rows, range_end FROM export_logs_chunk('2027-01-03 00:08:00+00') $$,
+	$$ VALUES ('days-svc'::text, 1::bigint, '2027-01-01 00:00:00+00'::timestamptz) $$,
+	'month-end partial 3-day bucket clamps at 2027-01-01 00:00Z'
+);
+
+-- 7c. Month-based chunk_interval (1 month) aligns to full UTC month boundaries
+UPDATE export_config
+SET retention_interval = interval '2 days',
+    chunk_interval = interval '1 month',
+    max_rows = 10;
+
 SELECT is(
 	write_logs(
-		ARRAY[ROW('2026-12-31 22:00:00+00', 9, null, null, null, 'month end', null, null, null)::log_record],
-		'monthend-svc', null
+		ARRAY[
+			ROW('2026-12-01 00:00:00+00', 9, null, null, null, 'month 1', null, null, null)::log_record,
+			ROW('2026-12-31 23:00:00+00', 9, null, null, null, 'month 2', null, null, null)::log_record
+		],
+		'monthly-svc', null
 	),
-	1::bigint,
-	'inserted row 2 hours before UTC month end'
+	2::bigint,
+	'inserted 2 rows spanning December for monthly-svc'
+);
+
+SELECT is_empty(
+	$$ SELECT * FROM export_logs_chunk('2027-01-02 23:59:00+00') $$,
+	'1-month bucket waits until UTC month end ages past retention_interval'
 );
 
 SELECT results_eq(
-	$$ SELECT service_name, exported_rows FROM export_logs_chunk('2027-01-03 00:00:00+00') $$,
-	$$ VALUES ('monthend-svc'::text, 1::bigint) $$,
-	'Priority 2 flushes partial window once UTC month end ages past retention_interval'
+	$$ SELECT service_name, exported_rows, range_end FROM export_logs_chunk('2027-01-03 00:08:00+00') $$,
+	$$ VALUES ('monthly-svc'::text, 2::bigint, '2027-01-01 00:00:00+00'::timestamptz) $$,
+	'1-month bucket exports full UTC month at 2027-01-01 00:00Z'
 );
+
+-- 7d. Bucket boundaries remain strictly UTC even under a DST-observing session TimeZone
+UPDATE export_config
+SET retention_interval = interval '2 days',
+    chunk_interval = interval '3 days',
+    max_rows = 10;
+
+SELECT is(
+	write_logs(
+		ARRAY[ROW('2026-03-07 10:00:00+00', 9, null, null, null, 'dst span', null, null, null)::log_record],
+		'dst-svc', null
+	),
+	1::bigint,
+	'inserted row in 3-day bucket spanning US DST transition (2026-03-08)'
+);
+
+SET LOCAL TIME ZONE 'America/Los_Angeles';
+
+SELECT results_eq(
+	$$ SELECT service_name, exported_rows, range_end FROM export_logs_chunk('2026-03-12 00:08:00+00') $$,
+	$$ VALUES ('dst-svc'::text, 1::bigint, '2026-03-10 00:00:00+00'::timestamptz) $$,
+	'bucket end stays strictly at UTC 00:00Z across DST transitions under non-UTC session TimeZone'
+);
+
+RESET TIME ZONE;
 
 -- 8. enabled = false pauses export
 SELECT is(

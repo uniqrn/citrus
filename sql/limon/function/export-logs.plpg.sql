@@ -65,33 +65,59 @@ BEGIN
 
   if found then
     v_month_start := date_trunc('month', v_oldest_ts, 'UTC');
-    v_month_end := v_month_start + interval '1 month';
+    v_month_end := ((v_month_start AT TIME ZONE 'UTC') + interval '1 month') AT TIME ZONE 'UTC';
     v_range_start := v_oldest_ts;
     v_range_end := v_month_end;
   else
-    -- Priority 2: wait until a full chunk_interval window (or the UTC month) has elapsed
-    -- past retention_interval before exporting, so frequent schedulers do not emit tiny
-    -- per-run files. Once ready, coalesce up to the UTC month boundary or cutoff (capped by max_rows).
-    select l.service_name, min(l.ts)
-    into v_service_name, v_oldest_ts
-    from public.logs l
-    where l.ts < v_cutoff
-    group by l.service_name
-    having least(
-      min(l.ts) + v_chunk_interval,
-      date_trunc('month', min(l.ts), 'UTC') + interval '1 month'
-    ) <= v_cutoff
-    order by min(l.ts) asc, l.service_name asc nulls last
+    -- Priority 2: align chunks to fixed UTC calendar buckets so exports do not drift with
+    -- scheduler jitter. Sub-day chunk_interval values align to UTC 00:00 each day (never
+    -- crossing midnight); day-or-longer intervals align to UTC month start (never crossing
+    -- month end); intervals with month/year components align to UTC month boundaries.
+    -- Each chunk exports one completed bucket (bucket_end <= v_cutoff).
+    with per_service as (
+      select
+        l.service_name,
+        min(l.ts) as oldest_ts,
+        date_trunc('day', min(l.ts), 'UTC') as day_start,
+        date_trunc('month', min(l.ts), 'UTC') as month_start
+      from public.logs l
+      where l.ts < v_cutoff
+      group by l.service_name
+    ),
+    windowed as (
+      select
+        s.service_name,
+        s.oldest_ts,
+        s.month_start,
+        case
+          when extract(year from v_chunk_interval) <> 0
+            or extract(month from v_chunk_interval) <> 0
+            then ((s.month_start AT TIME ZONE 'UTC') + interval '1 month') AT TIME ZONE 'UTC'
+          when v_chunk_interval < interval '1 day'
+            then least(
+              ((date_bin(v_chunk_interval, s.oldest_ts, s.day_start) AT TIME ZONE 'UTC') + v_chunk_interval) AT TIME ZONE 'UTC',
+              ((s.day_start AT TIME ZONE 'UTC') + interval '1 day') AT TIME ZONE 'UTC'
+            )
+          else
+            least(
+              ((date_bin(v_chunk_interval, s.oldest_ts, s.month_start) AT TIME ZONE 'UTC') + v_chunk_interval) AT TIME ZONE 'UTC',
+              ((s.month_start AT TIME ZONE 'UTC') + interval '1 month') AT TIME ZONE 'UTC'
+            )
+        end as bucket_end
+      from per_service s
+    )
+    select w.service_name, w.oldest_ts, w.month_start, w.bucket_end
+    into v_service_name, v_oldest_ts, v_month_start, v_range_end
+    from windowed w
+    where w.bucket_end <= v_cutoff
+    order by w.oldest_ts asc, w.service_name asc nulls last
     limit 1;
 
     if not found then
       return;
     end if;
 
-    v_month_start := date_trunc('month', v_oldest_ts, 'UTC');
-    v_month_end := v_month_start + interval '1 month';
     v_range_start := v_oldest_ts;
-    v_range_end := least(v_month_end, v_cutoff);
   end if;
 
   if v_destination is null then
