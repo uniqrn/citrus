@@ -69,13 +69,18 @@ BEGIN
     v_range_start := v_oldest_ts;
     v_range_end := v_month_end;
   else
-    -- Priority 2: export logs older than retention_interval in chunk_interval windows,
-    -- clamped to UTC month boundaries and cutoff.
+    -- Priority 2: wait until a full chunk_interval window (or the UTC month) has elapsed
+    -- past retention_interval before exporting, so frequent schedulers do not emit tiny
+    -- per-run files. Once ready, coalesce up to the UTC month boundary or cutoff (capped by max_rows).
     select l.service_name, min(l.ts)
     into v_service_name, v_oldest_ts
     from public.logs l
     where l.ts < v_cutoff
     group by l.service_name
+    having least(
+      min(l.ts) + v_chunk_interval,
+      date_trunc('month', min(l.ts), 'UTC') + interval '1 month'
+    ) <= v_cutoff
     order by min(l.ts) asc, l.service_name asc nulls last
     limit 1;
 
@@ -86,7 +91,7 @@ BEGIN
     v_month_start := date_trunc('month', v_oldest_ts, 'UTC');
     v_month_end := v_month_start + interval '1 month';
     v_range_start := v_oldest_ts;
-    v_range_end := least(v_range_start + v_chunk_interval, v_month_end, v_cutoff);
+    v_range_end := least(v_month_end, v_cutoff);
   end if;
 
   if v_destination is null then
