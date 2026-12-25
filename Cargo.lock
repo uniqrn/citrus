@@ -418,9 +418,9 @@ dependencies = [
 
 [[package]]
 name = "deadpool-postgres"
-version = "0.14.2"
+version = "0.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "65a536565624b97fc19f758cd01b15d12908d3344425066efc8162236fbd3749"
+checksum = "73ae0d1a6b3abf2e959a982672706e462c200844d26372a4120d4c7585d41342"
 dependencies = [
  "async-trait",
  "deadpool",
@@ -1225,14 +1225,13 @@ checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 
 [[package]]
 name = "pg-pool"
-version = "0.10.1"
-source = "git+https://github.com/chumaltd/server-util.git?rev=fee37688a945662045a1c9da3e6d7b48a1c280bb#fee37688a945662045a1c9da3e6d7b48a1c280bb"
+version = "0.11.1"
+source = "git+https://github.com/chumaltd/server-util.git?rev=6e8beb3e199cccdf1b4010ef237f843d657957d0#6e8beb3e199cccdf1b4010ef237f843d657957d0"
 dependencies = [
  "deadpool-postgres",
  "log",
- "rustls",
- "rustls-native-certs",
  "server-conf",
+ "tls-setup",
  "tokio",
  "tokio-postgres-rustls",
 ]
@@ -1695,7 +1694,7 @@ dependencies = [
 [[package]]
 name = "server-conf"
 version = "0.15.0"
-source = "git+https://github.com/chumaltd/server-util.git?rev=fee37688a945662045a1c9da3e6d7b48a1c280bb#fee37688a945662045a1c9da3e6d7b48a1c280bb"
+source = "git+https://github.com/chumaltd/server-util.git?rev=6e8beb3e199cccdf1b4010ef237f843d657957d0#6e8beb3e199cccdf1b4010ef237f843d657957d0"
 dependencies = [
  "config",
  "regex",
@@ -1898,6 +1897,17 @@ name = "tinyvec"
 version = "1.13.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee"
+
+[[package]]
+name = "tls-setup"
+version = "0.2.0"
+source = "git+https://github.com/chumaltd/server-util.git?rev=6e8beb3e199cccdf1b4010ef237f843d657957d0#6e8beb3e199cccdf1b4010ef237f843d657957d0"
+dependencies = [
+ "rustls",
+ "rustls-native-certs",
+ "server-conf",
+ "tokio-rustls",
+]
 
 [[package]]
 name = "tls_codec"
@@ -2106,8 +2116,8 @@ dependencies = [
 
 [[package]]
 name = "tonic-srv"
-version = "0.3.2"
-source = "git+https://github.com/chumaltd/server-util.git?rev=fee37688a945662045a1c9da3e6d7b48a1c280bb#fee37688a945662045a1c9da3e6d7b48a1c280bb"
+version = "0.3.3"
+source = "git+https://github.com/chumaltd/server-util.git?rev=6e8beb3e199cccdf1b4010ef237f843d657957d0#6e8beb3e199cccdf1b4010ef237f843d657957d0"
 dependencies = [
  "env_logger",
  "log",
@@ -2118,7 +2128,9 @@ dependencies = [
  "server-conf",
  "signal-hook",
  "signal-hook-tokio",
+ "tls-setup",
  "tokio",
+ "tokio-rustls",
  "tokio-stream",
  "tonic",
  "tracing",

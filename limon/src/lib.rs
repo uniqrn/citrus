@@ -4,7 +4,7 @@ use server_conf::SV_CONF;
 use tokio::net::TcpListener;
 use tonic::{
     codec::CompressionEncoding,
-    transport::{server::Router, Server},
+    transport::{Server, server::Router},
 };
 use triggered::Listener;
 
@@ -30,7 +30,6 @@ pub async fn start_server(
     addr: SocketAddr,
     shutdown: Listener,
 ) -> Result<(), Box<dyn Error + Send + Sync>> {
-    let builder = tonic_srv::server_builder(&SV_CONF.listen)?;
     let listener = TcpListener::bind(addr).await?;
     log::info!(
         "{} {} listening on {}",
@@ -38,6 +37,12 @@ pub async fn start_server(
         env!("CARGO_PKG_VERSION"),
         listener.local_addr()?,
     );
-    tonic_srv::serve(router(builder), listener, shutdown).await?;
+    tonic_srv::serve_tls(
+        router(Server::builder()),
+        listener,
+        &SV_CONF.listen,
+        shutdown,
+    )
+    .await?;
     Ok(())
 }

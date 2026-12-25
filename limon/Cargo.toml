@@ -10,14 +10,14 @@ unsafe_code = "forbid"
 base64 = "0.23"
 log = "0.4"
 opentelemetry-proto = { version = "0.33", default-features = false, features = ["gen-tonic", "logs"] }
-pg-pool = { git = "https://github.com/chumaltd/server-util.git", rev = "fee37688a945662045a1c9da3e6d7b48a1c280bb" }
+pg-pool = { git = "https://github.com/chumaltd/server-util.git", rev = "6e8beb3e199cccdf1b4010ef237f843d657957d0" }
 postgres-types = { version = "0.2", features = ["derive", "with-serde_json-1"] }
 serde_json = "1"
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread"] }
 tonic = { version = "0.14", features = ["gzip"] }
-tonic-srv = { git = "https://github.com/chumaltd/server-util.git", rev = "fee37688a945662045a1c9da3e6d7b48a1c280bb" }
+tonic-srv = { git = "https://github.com/chumaltd/server-util.git", rev = "6e8beb3e199cccdf1b4010ef237f843d657957d0" }
 triggered = "0.1.2"
-server-conf = { git = "https://github.com/chumaltd/server-util.git", rev = "fee37688a945662045a1c9da3e6d7b48a1c280bb" }
+server-conf = { git = "https://github.com/chumaltd/server-util.git", rev = "6e8beb3e199cccdf1b4010ef237f843d657957d0" }
 
 [dev-dependencies]
-tonic-srv = { git = "https://github.com/chumaltd/server-util.git", rev = "fee37688a945662045a1c9da3e6d7b48a1c280bb", features = ["test-support"] }
+tonic-srv = { git = "https://github.com/chumaltd/server-util.git", rev = "6e8beb3e199cccdf1b4010ef237f843d657957d0", features = ["test-support"] }
