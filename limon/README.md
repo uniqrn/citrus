@@ -35,7 +35,7 @@ CALL export_logs(a_max_chunks => 10);
 1. Acquires a session-level advisory lock (`pg_try_advisory_lock`) and exits cleanly if another export is already running.
 2. Exports and deletes one chunk at a time (a single `service_name`, a single UTC year/month, at most `max_rows` rows) in a single atomic statement, committing after **each chunk**:
    - **Priority 1 (highest)**: If any `service_name` has `>= max_rows` rows in `logs`, immediately exports up to `max_rows` rows from its oldest UTC month even before `retention_interval` elapses, preventing spikes from permanently inflating reusable heap pages.
-   - **Priority 2**: Once a service's oldest row has aged past `retention_interval` by at least `chunk_interval` (or its UTC month has completely aged past `retention_interval`), exports rows in that UTC month up to `cutoff` (capped by `max_rows`). This prevents frequent CronJobs (e.g. hourly) from emitting tiny per-run files while keeping PostgreSQL retention within `retention_interval + chunk_interval`.
+   - **Priority 2**: Groups rows into fixed UTC calendar buckets sized by `chunk_interval`—aligned to UTC `00:00` each day (clamped to midnight) for sub-day intervals, to UTC month start (clamped to month end) for day-or-longer intervals, or to full UTC months for month/year intervals. A bucket is exported (capped by `max_rows`) only after its end boundary has aged past `retention_interval`, preventing frequent CronJobs from drifting or emitting tiny per-run files while keeping PostgreSQL retention within `retention_interval + chunk_interval`.
 3. After the chunk loop finishes, deletes expired unreferenced rows from `resources` (`prune_resources`), writes execution status to `{destination}/_process/pg.parquet`, and commits.
    - `_process/pg.parquet` is written even when 0 chunks are exported (e.g., during initial operation before `retention_interval` elapses), ensuring misconfigured paths, permissions, or credentials fail on the very first scheduled run.
 
@@ -94,7 +94,7 @@ Other parameters include `#time_zone`, `#image`, `#sql`, `#command` / `#args`, `
 | `enabled` | `true` | Set to `false` to pause `export_logs()` |
 | `destination` | `NULL` | Root output path or URI (`s3://...`, etc.). When `NULL`, resolves to `$PGDATA/parquet/{current_database()}` |
 | `retention_interval` | `7 days` | How long logs are retained in PostgreSQL |
-| `chunk_interval` | `7 days` | Minimum window elapsed past `retention_interval` before Priority 2 exports (clamped to UTC month boundaries; max PG retention is `retention_interval + chunk_interval`) |
+| `chunk_interval` | `7 days` | Fixed UTC bucket size for Priority 2 (`< 1 day`: aligned to UTC `00:00` daily; `>= 1 day`: aligned to UTC month start; month/year intervals: full UTC month). Max PG retention is `retention_interval + chunk_interval` |
 | `max_rows` | `200000` | Per-`service_name` spillover threshold and chunk cap (~100 MB of PostgreSQL heap) |
 | `compression` | `'zstd'` | Parquet compression codec (`uncompressed`, `snappy`, `gzip`, `brotli`, `lz4`, `zstd`) |
 
