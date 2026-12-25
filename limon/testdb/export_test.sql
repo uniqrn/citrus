@@ -10,7 +10,7 @@ CREATE OR REPLACE FUNCTION write_logs(
 	SELECT write_logs(a_logs, a_service_name, a_resource, NULL::text[], NULL::jsonb[], NULL::integer[]);
 $$ LANGUAGE sql;
 
-SELECT plan(25);
+SELECT plan(32);
 
 -- 1. Singleton constraint and defaults on export_config
 INSERT INTO export_config DEFAULT VALUES;
@@ -222,7 +222,75 @@ SELECT results_eq(
 	'active spike-svc resource is preserved'
 );
 
--- 7. enabled = false pauses export
+-- 7. Priority 2 waits for full chunk_interval (or UTC month end) and coalesces within a month
+DELETE FROM logs WHERE service_name = 'spike-svc';
+
+UPDATE export_config
+SET retention_interval = interval '2 days',
+    chunk_interval = interval '5 hours',
+    max_rows = 10;
+
+SELECT is(
+	write_logs(
+		ARRAY[
+			ROW('2026-12-22 16:00:00+00', 9, null, null, null, 'batch 1', null, null, null)::log_record,
+			ROW('2026-12-22 19:00:00+00', 9, null, null, null, 'batch 2', null, null, null)::log_record
+		],
+		'batch-svc', null
+	),
+	2::bigint,
+	'inserted 2 rows spanning 3 hours for batch-svc'
+);
+
+-- 1 hour past retention_interval (cutoff = 2026-12-22 17:00): still within 5-hour chunk_interval
+SELECT is_empty(
+	$$ SELECT * FROM export_logs_chunk('2026-12-24 17:00:00+00') $$,
+	'Priority 2 waits until a full chunk_interval has elapsed past retention_interval'
+);
+
+-- 5 hours past retention_interval (cutoff = 2026-12-22 21:00): exports both rows together
+SELECT results_eq(
+	$$ SELECT service_name, exported_rows FROM export_logs_chunk('2026-12-24 21:00:00+00') $$,
+	$$ VALUES ('batch-svc'::text, 2::bigint) $$,
+	'Priority 2 exports accumulated rows once chunk_interval has elapsed past retention_interval'
+);
+
+-- Multiple chunk_intervals within the same UTC month coalesce into a single chunk when under max_rows
+SELECT is(
+	write_logs(
+		ARRAY[
+			ROW('2026-12-01 00:00:00+00', 9, null, null, null, 'coalesce 1', null, null, null)::log_record,
+			ROW('2026-12-01 12:00:00+00', 9, null, null, null, 'coalesce 2', null, null, null)::log_record
+		],
+		'coalesce-svc', null
+	),
+	2::bigint,
+	'inserted 2 old rows 12 hours apart (> 5h chunk_interval) in the same month'
+);
+
+SELECT results_eq(
+	$$ SELECT service_name, exported_rows FROM export_logs_chunk('2026-12-24 21:00:00+00') $$,
+	$$ VALUES ('coalesce-svc'::text, 2::bigint) $$,
+	'Priority 2 coalesces eligible rows in the same UTC month instead of splitting by chunk_interval'
+);
+
+-- Partial window at UTC month end flushes once the month boundary ages past retention_interval
+SELECT is(
+	write_logs(
+		ARRAY[ROW('2026-12-31 22:00:00+00', 9, null, null, null, 'month end', null, null, null)::log_record],
+		'monthend-svc', null
+	),
+	1::bigint,
+	'inserted row 2 hours before UTC month end'
+);
+
+SELECT results_eq(
+	$$ SELECT service_name, exported_rows FROM export_logs_chunk('2027-01-03 00:00:00+00') $$,
+	$$ VALUES ('monthend-svc'::text, 1::bigint) $$,
+	'Priority 2 flushes partial window once UTC month end ages past retention_interval'
+);
+
+-- 8. enabled = false pauses export
 SELECT is(
 	write_logs(
 		ARRAY[ROW('2026-09-01 00:00:00+00', 9, null, null, null, 'paused', null, null, null)::log_record],
@@ -239,7 +307,7 @@ SELECT is_empty(
 	'export_logs_chunk does nothing when enabled = false'
 );
 
--- 8. write_export_status writes /_process/pg.parquet and surfaces unwritable paths
+-- 9. write_export_status writes /_process/pg.parquet and surfaces unwritable paths
 UPDATE export_config SET enabled = true;
 
 SELECT is(
